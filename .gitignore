@@ -1,0 +1,30 @@
+# Secrets
+#.env
+
+# Logs e dumps
+#logs/
+#*.log
+
+# Docker volumes locais
+pg_data/
+
+# Dados grandes (não versionar dados brutos)
+data/
+!data/.gitkeep
+
+# Resultados de testes exportados
+#benchmarks/*
+#!benchmarks/.gitkeep
+
+# Gráficos de testes exportados
+#reports/*
+#!reports/.gitkeep
+
+# Anotações
+anotacoes
+
+# Cache de testes Python
+tests/__pycache__/
+
+#Changelog
+changelog

@@ -1,0 +1,56 @@
+### Comandos úteis DOCKER:
+
+- Subir container --> docker compose up -d
+- Descer container sem perda de volumes --> docker compose down
+- Executar terminal --> docker exec -it tests bash
+- Sair do terminal --> exit
+- docker-compose down -v --> limpeza completa
+- docker-compose up -d db gdal
+
+# DOCKER Subir novamente o container
+- docker compose build api-rest
+- docker compose up -d api-rest
+
+# DOCKER LOGS
+- docker compose logs -f api-rest
+- docker compose logs -f --tail=2000 tests
+
+# Verifique se postgis-cointainer e gdal_container estão rodando
+- docker-compose ps
+
+# Você deve ver algo assim:
+- NAME IMAGE COMMAND SERVICE STATUS PORTS
+- postgis-container postgis/postgis:16-3.5 "docker-entrypoint.s…" db Up X minutes 0.0.0.0:5432->5432/tcp
+- gdal-container osgeo/gdal:alpine-small-3.6.3 "sleep infinity" gdal Up X minutes
+
+### Versionamento via GIT
+
+1. Atualize .gitignore
+
+2. git init e primeiro push
+   git init
+   git checkout -b main
+   git add .
+   git commit -m "feat(import): fase_importacao completa (Docker, scripts, SQL, índices, view)"
+   git remote add origin https://github.com/seuusuario/tcc-rest-vs-graphql-agro.git
+   git push -u origin main
+
+3. tag de release
+   git tag -a v1.0.0 -m "Fase de Importação concluída"
+   git push origin v1.0.0
+
+## Como lançar uma nova release via GIT
+
+1. Atualize tudo que for necessário
+   git status
+2. Adicionar os arquivos novos e os modificados
+   git add .
+3. Commitar com mensagem clara
+   git commit -m "test: ajustes nos testes de equivalência e inclusão de benchmarks/reports"
+4. Enviar as mudanças para o GitHub
+   git push origin main
+5. Criar a tag de release
+   git tag -a v2.2.6 -m "Release v2.2.6 — Versão quase final"
+6. Enviar a tag para o GitHub
+   git push origin v2.2.6
+7. Publicar no git

@@ -1,0 +1,127 @@
+# Análise do Pool de Conexões e Parametrizações das APIs
+
+## Visão geral
+
+- Tanto a API REST quanto a API GraphQL compartilham as mesmas sessões SQLAlchemy (`SessionLocal`) e o mesmo `engine`, configurado em [`api/common/db_connection.py`](../api/common/db_connection.py).
+- Os parâmetros de pool (`PG_POOL_SIZE`, `PG_MAX_OVERFLOW`, `PG_POOL_TIMEOUT`) possuem valores padrão iguais (35, 15 e 60 respectivamente) e são expostos nas variáveis de ambiente de ambos os serviços no [`docker-compose.yml`](../docker-compose.yml) e nos respectivos Dockerfiles.
+- Cada contêiner executa o `uvicorn` com **1 worker** (configurável via `UVICORN_WORKERS`). Cada worker cria o **seu próprio pool** com os mesmos limites configurados, aumentando o número total potencial de conexões contra o PostgreSQL.
+
+## Configuração atual
+
+| Serviço | Workers Uvicorn | Tamanho do pool | Max overflow | Timeout |
+| ------- | --------------- | --------------- | ------------ | ------- |
+| REST    | 1               | 35              | 15           | 60 s    |
+| GraphQL | 1               | 35              | 15           | 60 s    |
+
+### Código relevante
+
+- [`api/common/db_connection.py`](../api/common/db_connection.py): constrói o `engine` com `pool_pre_ping=True` e reciclagem a cada 30 minutos, garantindo reaproveitamento saudável das conexões.
+- [`docker/Dockerfile.rest`](../docker/Dockerfile.rest) e [`docker/Dockerfile.graphql`](../docker/Dockerfile.graphql): definem os mesmos valores padrão para as variáveis do pool e executam `uvicorn` com 1 worker (configurável).
+- [`docker-compose.yml`](../docker-compose.yml): propaga as mesmas variáveis para todos os serviços e para o contêiner de testes.
+
+# Caso necessário, ajuste no pool de conexões do PostgreSQL
+
+Cada processo do Uvicorn abre seu próprio pool de conexões definido pelas
+variáveis `PG_POOL_SIZE`, `PG_MAX_OVERFLOW` e `PG_POOL_TIMEOUT`. Os valores
+padrão (35/15/60) foram escolhidos para suportar cenários concorrentes, mas é
+importante coordenar esse ajuste com o número de _workers_ e com o
+`max_connections` configurado no PostgreSQL.
+
+- **Total teórico de conexões por serviço**: `workers * (PG_POOL_SIZE + PG_MAX_OVERFLOW)`.
+- **Recomendação**: mantenha o total combinado de todos os serviços abaixo de
+  ~80% do `max_connections` do banco. Exemplo: para `max_connections=200` e
+  `workers=4`, use `PG_POOL_SIZE=25` e `PG_MAX_OVERFLOW=10`, resultando em
+  `4 * (25 + 10) = 140` conexões possíveis; se outro serviço compartilhar o
+  banco, reduza proporcionalmente.
+- **`PG_POOL_TIMEOUT`** determina quanto tempo uma requisição espera por uma
+  conexão livre. Ele pode ser reduzido para falhar mais rápido em picos ou
+  aumentado quando há margem no `max_connections`.
+
+Defina as variáveis no `docker-compose.yml` (ou no ambiente do orquestrador) sem
+necessidade de rebuild das imagens.
+
+# Configurar e subir os containers gdal e db
+
+```bash
+docker-compose up -d db gdal
+```
+
+# Executar o container importer(import-orchestrator), fazendo o uso de todos os comandos abaixo:
+
+_Aguardar alguns segundos para o PostgreSQL ficar totalmente pronto (máximo 30 segundos)_
+_Configurar o banco de dados PostGIS, executar o script de importação (CAR) e efetivar pós processamento_
+
+```bash
+docker-compose run --rm importer pg_isready -h db -p 5432 -U postgres -t 30
+docker-compose run --rm importer /app/scripts/db_setup.sh
+docker-compose run --rm importer /app/scripts/import_car.sh
+docker-compose run --rm importer /app/scripts/post_import.sh
+```
+
+# Validação das importações
+
+```bash
+docker compose run --rm importer /app/scripts/check_import.sh
+```
+
+# Desative o container gdal, pois não será mais utilizado
+
+```bash
+docker-compose down gdal
+```
+
+# Suba os conteiners de APIs
+
+```bash
+docker-compose up -d api-rest api-graphql
+```
+
+# Suba o conteiners de testes
+
+```bash
+docker-compose build --no-cache tests
+```
+
+# Testes de desempenho das APIs
+
+## Execute todos os testes para o endpoint property
+
+```bash
+docker compose run --rm  -e PERFORMANCE_TOTAL_REQUESTS=30  -e PERFORMANCE_CONCURRENCY_LEVELS="1"  -e PERFORMANCE_THROUGHPUT_OPERATIONS="property"  tests pytest tests/test_performance_throughput.py
+
+docker compose run --rm  -e PERFORMANCE_TOTAL_REQUESTS=50  -e PERFORMANCE_CONCURRENCY_LEVELS="10"  -e PERFORMANCE_THROUGHPUT_OPERATIONS="property"  tests pytest tests/test_performance_throughput.py
+
+docker compose run --rm  -e PERFORMANCE_TOTAL_REQUESTS=100  -e PERFORMANCE_CONCURRENCY_LEVELS="50"  -e PERFORMANCE_THROUGHPUT_OPERATIONS="property"  tests pytest tests/test_performance_throughput.py
+```
+
+--## Execute todos os testes para o endpoint list
+
+```bash
+docker compose run --rm -e PERFORMANCE_TOTAL_REQUESTS=30 -e PERFORMANCE_CONCURRENCY_LEVELS="1" -e PERFORMANCE_PAGINATION_PRESETS='[{"page":1,"size":25,"order":"asc"}]' -e PERFORMANCE_THROUGHPUT_OPERATIONS="list" tests pytest tests/test_performance_throughput.py
+
+docker compose run --rm -e PERFORMANCE_TOTAL_REQUESTS=50 -e PERFORMANCE_CONCURRENCY_LEVELS="10" -e PERFORMANCE_PAGINATION_PRESETS='[{"page":2,"size":50,"order":"asc"}]' -e PERFORMANCE_THROUGHPUT_OPERATIONS="list" tests pytest tests/test_performance_throughput.py
+
+docker compose run --rm -e PERFORMANCE_TOTAL_REQUESTS=100 -e PERFORMANCE_CONCURRENCY_LEVELS="50" -e PERFORMANCE_PAGINATION_PRESETS='[{"page":3,"size":75,"order":"asc"}]' -e PERFORMANCE_THROUGHPUT_OPERATIONS="list" tests pytest tests/test_performance_throughput.py
+```
+
+# Geração de gráficos dos resultados - latência e throughput
+
+Os utilitários de visualização ficam agora em `tests/performance_graphs.py`
+e `tests/performance_graphs_thr.py`. Antes de executá-los, ajuste os
+seguintes parâmetros conforme o cenário que deseja analisar:
+
+- `OPERATION_TARGET`: defina como `"property"` ou `"list"` para filtrar a
+  operação que aparecerá no gráfico.
+- `MANUAL_X_MAX_VALUES`/`MANUAL_Y_MAX_VALUES` (latência) e
+  `MANUAL_Y_MAX_VALUES` (throughput): atualize os limites máximos dos eixos
+  quando necessário para melhorar a visualização.
+
+Com os arquivos ajustados, gere os gráficos com os comandos abaixo:
+
+```bash
+docker compose run --rm tests python tests/performance_graphs.py --csv benchmarks/performance_metrics.csv --output-dir reports/performance_graphs
+```
+
+```bash
+docker compose run --rm tests python tests/performance_graphs_thr.py --csv benchmarks/performance_metrics.csv --output-dir reports/performance_graphs
+```

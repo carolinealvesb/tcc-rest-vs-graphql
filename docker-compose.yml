@@ -1,0 +1,166 @@
+version: '3.9'
+services:
+  # Container PostGIS
+  db:
+    image: postgis/postgis:16-3.5
+    container_name: postgis-container
+    environment:
+      POSTGRES_USER: ${PGUSER}
+      POSTGRES_PASSWORD: ${PGPASSWORD}
+      POSTGRES_DB: ${PGDATABASE}
+      POSTGRES_HOST_AUTH_METHOD: ${PGHOST_AUTH_METHOD}
+    ports:
+      - '${PGPORT}:5432'
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks: 
+      - gis-network
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'pg_isready -U ${PGUSER} -d ${PGDATABASE} -h 127.0.0.1']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Container GDAL
+  gdal:
+    image: osgeo/gdal:alpine-small-3.6.3
+    container_name: gdal-container
+    networks:
+      - gis-network
+    stdin_open: true 
+    tty: true 
+    command: ['sleep', 'infinity'] 
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./docker/infra:/app/infra
+      - ./scripts:/app/scripts
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Container importer
+  importer:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.import
+    container_name: import-orchestrator
+    volumes:
+      - ./data:/app/data 
+      - ./logs:/app/logs 
+      - ./docker/infra:/app/infra
+      - ./scripts:/app/scripts
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - gis-network
+    environment:
+      PGHOST: ${PGHOST}
+      PGPORT: ${PGPORT}
+      PGDATABASE: ${PGDATABASE}
+      PGUSER: ${PGUSER}
+      PGPASSWORD: ${PGPASSWORD}
+    command: [
+        'sh',
+        '-c',
+        "echo 'Importer pronto. Exemplos:
+        docker compose run --rm importer ./scripts/db_setup.sh
+        docker compose run --rm importer ./scripts/import_car.sh
+        docker compose run --rm importer ./scripts/import_ibama.sh
+        docker compose run --rm importer ./scripts/post_import.sh'",
+      ]
+
+  # Container API REST
+  api-rest:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.rest
+    environment:
+      PGHOST: ${PGHOST}
+      PGPORT: ${PGPORT}
+      PGDATABASE: ${PGDATABASE}
+      PGUSER: ${PGUSER}
+      PGPASSWORD: ${PGPASSWORD}
+      PG_POOL_SIZE: ${PG_POOL_SIZE:-35}
+      PG_MAX_OVERFLOW: ${PG_MAX_OVERFLOW:-15}
+      PG_POOL_TIMEOUT: ${PG_POOL_TIMEOUT:-60}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - gis-network
+    ports:
+      - '8000:8000'
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:8000/docs']
+      interval: 5s
+      timeout: 2s
+      retries: 20
+
+  # Container API GRAPHGQL
+  api-graphql:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.graphql
+    environment:
+      PGHOST: ${PGHOST}
+      PGPORT: ${PGPORT}
+      PGDATABASE: ${PGDATABASE}
+      PGUSER: ${PGUSER}
+      PGPASSWORD: ${PGPASSWORD}
+      PG_POOL_SIZE: ${PG_POOL_SIZE:-35}
+      PG_MAX_OVERFLOW: ${PG_MAX_OVERFLOW:-15}
+      PG_POOL_TIMEOUT: ${PG_POOL_TIMEOUT:-60}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - gis-network
+    ports:
+      - '8001:8001'
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://localhost:8001/graphql']
+      interval: 5s
+      timeout: 2s
+      retries: 20
+
+  tests:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.tests
+    environment:
+      REST_BASE_URL: http://api-rest:8000
+      GRAPHQL_URL: http://api-graphql:8001/graphql
+      PGHOST: ${PGHOST}
+      PGPORT: ${PGPORT}
+      PGDATABASE: ${PGDATABASE}
+      PGUSER: ${PGUSER}
+      PGPASSWORD: ${PGPASSWORD}
+      PG_POOL_SIZE: ${PG_POOL_SIZE:-30}
+      PG_MAX_OVERFLOW: ${PG_MAX_OVERFLOW:-15}
+      PG_POOL_TIMEOUT: ${PG_POOL_TIMEOUT:-60}
+      TEST_RESULTS_DIR: /app/benchmarks
+    depends_on:
+      db:
+        condition: service_healthy
+      api-rest:
+        condition: service_started
+      api-graphql:
+        condition: service_started
+    networks:
+      - gis-network
+    volumes:
+      - ./benchmarks:/app/benchmarks
+      - ./reports:/app/reports
+      - ./tests:/app/tests
+
+networks:
+  gis-network:
+    driver: bridge 
+
+volumes:
+  pg_data:
